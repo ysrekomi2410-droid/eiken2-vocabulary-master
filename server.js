@@ -73,15 +73,17 @@ function broadcast(code) {
   const room = rooms.get(code);
   const subs = streams.get(code);
   if (!room || !subs) return;
-  const data = `data: ${JSON.stringify(game.publicState(room, onlineSet(code)))}\n\n`;
-  for (const s of subs) s.res.write(data);
+  const online = onlineSet(code);
+  // 見る人（ホスト / 参加者）ごとに 見せる 内容を かえる
+  for (const s of subs) s.res.write(`data: ${JSON.stringify(game.viewFor(room, s.token, online))}\n\n`);
 }
 
 function openStream(req, res, code, url) {
   const room = rooms.get(code);
   if (!room) return sendJson(res, 404, { error: 'へやが みつかりません' });
   const token = url.searchParams.get('token') || '';
-  const player = token ? game.playerByToken(room, token) : null;
+  const player = game.playerByToken(room, token);
+  if (!player && !game.isHost(room, token)) return sendJson(res, 403, { error: 'この へやの メンバーでは ありません' });
   res.writeHead(200, {
     'Content-Type': 'text/event-stream; charset=utf-8',
     'Cache-Control': 'no-cache, no-transform',
@@ -89,7 +91,7 @@ function openStream(req, res, code, url) {
     'X-Accel-Buffering': 'no',
   });
   res.write('retry: 2000\n\n');
-  const sub = { res, playerId: player ? player.id : null };
+  const sub = { res, token, playerId: player ? player.id : null };
   if (!streams.has(code)) streams.set(code, new Set());
   streams.get(code).add(sub);
   broadcast(code); // オンライン表示を みんなに しらせる
@@ -158,18 +160,21 @@ async function handleApi(req, res, url) {
       return sendJson(res, 200, { avatars: game.AVATARS, maxPlayers: game.MAX_PLAYERS });
     }
     if (req.method === 'POST' && url.pathname === '/api/rooms') {
+      // へやを つくるのは ホスト（進行役）
       const body = await readBody(req);
       const room = game.createRoom(newCode(), body.settings);
-      const p = game.addPlayer(room, body);
       rooms.set(room.code, room);
       saveSoon();
-      return sendJson(res, 200, { code: room.code, token: p.token, playerId: p.id });
+      return sendJson(res, 200, { code: room.code, token: room.hostToken, role: 'host' });
     }
     if (parts[1] === 'rooms' && parts[2]) {
       const code = parts[2].toUpperCase();
       if (req.method === 'GET' && parts.length === 3) {
+        // へやが あるか・token が まだ つかえるかの チェック
         const room = findRoom(code);
-        return sendJson(res, 200, game.publicState(room, onlineSet(code)));
+        const token = url.searchParams.get('token') || '';
+        const role = game.isHost(room, token) ? 'host' : game.playerByToken(room, token) ? 'player' : null;
+        return sendJson(res, 200, { code, phase: room.phase, players: room.players.length, role });
       }
       if (req.method === 'GET' && parts[3] === 'stream') return openStream(req, res, code, url);
       if (req.method === 'POST' && parts[3] === 'join') {
@@ -220,6 +225,7 @@ const MIME = {
 function serveStatic(req, res, url) {
   let p = decodeURIComponent(url.pathname);
   if (p === '/') p = '/index.html';
+  if (p === '/host' || p === '/host/') p = '/host.html';
   const file = path.normalize(path.join(PUBLIC_DIR, p));
   if (!file.startsWith(PUBLIC_DIR + path.sep)) {
     res.writeHead(403);

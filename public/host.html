@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ff8a3d">
+  <title>ホスト画面｜にほんの くらし すごろく</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎲</text></svg>">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body class="host">
+  <header class="topbar">
+    <div class="brand">🎲 <span>にほんの くらし すごろく</span> <span class="pill dark">ホスト画面</span></div>
+    <div class="topbar-tools">
+      <span id="joinInfo" class="join-mini"></span>
+      <button class="chip" id="furiToggle" type="button" aria-pressed="true"><ruby>漢<rt>かん</rt></ruby> ふりがな</button>
+      <button class="chip" id="soundToggle" type="button" aria-pressed="true">🔊</button>
+    </div>
+  </header>
+  <div id="conn" class="conn hidden" role="status">📡 サーバーに つないでいます…</div>
+  <main id="app" class="wide"></main>
+  <div id="toast" class="toast hidden" role="alert"></div>
+  <script src="/common.js"></script>
+  <script src="/host.js"></script>
+</body>
+</html>

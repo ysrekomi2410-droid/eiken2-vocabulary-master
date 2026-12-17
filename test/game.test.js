@@ -2,176 +2,162 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const game = require('../src/game');
-const { QUIZZES, BOARDS, EVENTS } = require('../src/content');
+const { BOARD, SQUARES, QUIZZES, CATEGORIES } = require('../src/content');
 
 function setup(n = 3, settings) {
   const room = game.createRoom('TEST', settings);
   const ps = [];
   for (let i = 0; i < n; i++) ps.push(game.addPlayer(room, { name: 'P' + i, avatar: '🐱' }));
   const online = new Set(ps.map((p) => p.id));
+  const host = (action) => game.act(room, room.hostToken, action, { online });
   const act = (p, action) => game.act(room, p.token, action, { online });
-  return { room, ps, online, act };
+  const P = (p) => room.players.find((x) => x.id === p.id);
+  return { room, ps, online, host, act, P };
 }
 
-// 1ターンを すすめる（カードの しょりも する）
-function playTurn(room, ps, act) {
-  const cur = ps.find((p) => p.id === room.order[room.turn]);
-  act(cur, { type: 'roll' });
-  if (room.phase === 'card') {
-    const c = room.card;
-    if (c.type === 'quiz') for (const p of ps) act(p, { type: 'answer', choice: 0 });
-    if (c.type === 'talk') act(ps.find((p) => p.id !== c.playerId), { type: 'react', stamp: '👍' });
-    act(cur, { type: 'next' });
-  }
-}
+const correctChoice = (room) => game.viewFor(room, room.hostToken).quiz && (() => {
+  const q = room.quiz; const perm = q.perm; return perm.indexOf(QUIZZES[q.idx].answer);
+})();
 
 test('content is consistent', () => {
-  for (const [name, b] of Object.entries(BOARDS)) {
-    assert.equal(b[0], 'start', name);
-    assert.equal(b[b.length - 1], 'goal', name);
-    for (const k of b) assert.ok(['start', 'goal', 'quiz', 'talk'].includes(k) || EVENTS[k], `unknown square ${k}`);
+  assert.equal(BOARD[0], 'start');
+  assert.equal(BOARD[BOARD.length - 1], 'goal');
+  for (const k of BOARD) assert.ok(SQUARES[k], `unknown square ${k}`);
+  assert.ok(QUIZZES.length >= 20);
+  for (const q of QUIZZES) {
+    assert.ok(q.answer >= 0 && q.answer < q.choices.length);
+    assert.ok(q.explain && q.why, 'quiz needs explain and why');
+    assert.ok(CATEGORIES[q.cat], `unknown category ${q.cat}`);
   }
-  for (const q of QUIZZES) assert.ok(q.answer >= 0 && q.answer < q.choices.length);
+  const types = new Set(BOARD.map((k) => SQUARES[k].type));
+  for (const t of ['normal', 'good', 'bad', 'quiz', 'all', 'talk']) assert.ok(types.has(t), `board needs ${t}`);
 });
 
-test('names are validated and unique', () => {
-  const { room } = setup(1);
-  assert.throws(() => game.addPlayer(room, { name: '  ' }), game.GameError);
-  assert.throws(() => game.addPlayer(room, { name: 'P0' }), game.GameError);
-  const p = game.addPlayer(room, { name: '<b>x</b>' });
-  assert.equal(p.name, 'bx/b');
+test('only the host can control the game; players cannot', () => {
+  const { room, ps, host, act } = setup(2);
+  assert.throws(() => act(ps[0], { type: 'start' }), game.GameError);
+  host({ type: 'start' });
+  assert.equal(room.phase, 'dice');
+  assert.throws(() => act(ps[0], { type: 'toQuiz' }), game.GameError);
+  assert.throws(() => game.act(room, 'nope', { type: 'roll' }), game.GameError);
 });
 
-test('only the current player can roll', () => {
-  const { room, ps, act } = setup(2);
-  act(ps[0], { type: 'start' });
-  assert.throws(() => act(ps[1], { type: 'roll' }), game.GameError);
+test('every player rolls once per round, simultaneously', () => {
+  const { room, ps, host, act, P } = setup(3);
+  host({ type: 'start' });
+  act(ps[1], { type: 'roll' });
   act(ps[0], { type: 'roll' });
-  assert.ok(room.roll.value >= 1 && room.roll.value <= 6);
-  assert.throws(() => act(ps[0], { type: 'roll' }), game.GameError); // 2回は ふれない
+  assert.throws(() => act(ps[0], { type: 'roll' }), game.GameError);
+  assert.ok(P(ps[0]).last.value >= 1 && P(ps[0]).last.value <= 6);
+  // まだ ふっていない 人は クイズへ すすむ ときに じどうで ふる
+  host({ type: 'toQuiz' });
+  assert.equal(room.phase, 'quiz');
+  assert.equal(P(ps[2]).last.auto, true);
 });
 
-test('quiz auto-reveals when all online players answered and gives a bonus', () => {
-  const { room, ps, act } = setup(2);
-  act(ps[0], { type: 'start' });
-  room.players[0].pos = 1; // 次は quiz(2)へ
-  room.card = null;
-  // ちょくせつ quiz マスに おく
-  room.phase = 'card';
-  room.card = { type: 'quiz', playerId: ps[0].id, idx: 0, perm: [2, 0, 1], answers: {}, revealed: false, bonus: false };
-  const ans = [2, 0, 1].indexOf(QUIZZES[0].answer); // 画面での せいかい
+test('answers stay secret until the host reveals; correct players move automatically', () => {
+  const { room, ps, host, act, P } = setup(3);
+  host({ type: 'start' });
+  host({ type: 'toQuiz' });
+  for (const p of ps) P(p).chance = false;
+  P(ps[2]).chance = true; // クイズマスに とまった 人
+  const before = ps.map((p) => P(p).pos);
+  const ans = correctChoice(room);
+  const wrong = (ans + 1) % 3;
   act(ps[0], { type: 'answer', choice: ans });
-  assert.equal(room.card.revealed, false);
-  act(ps[1], { type: 'answer', choice: (ans + 1) % 3 });
-  assert.equal(room.card.revealed, true);
-  assert.equal(room.card.bonus, true);
-  assert.equal(room.players[0].pos, 2);
-  assert.equal(room.players[0].correct, 1);
-  assert.equal(room.players[1].correct, 0);
-  // こたえは reveal までは かくされる
-  const pub = game.publicState(room);
-  assert.equal(pub.card.answer, ans);
-});
+  act(ps[1], { type: 'answer', choice: wrong });
+  act(ps[2], { type: 'answer', choice: ans });
+  assert.throws(() => act(ps[0], { type: 'answer', choice: wrong }), game.GameError, 'answer is final');
 
-test('quiz choices are shuffled so the answer is not always A', () => {
-  const { room, ps, act } = setup(1);
-  act(ps[0], { type: 'start' });
-  const positions = new Set();
-  for (let i = 0; i < 200; i++) {
-    // スタートに もどして サイコロを ふる。クイズマスに とまった ときだけ しらべる
-    Object.assign(room.players[0], { pos: 0, rank: null });
-    Object.assign(room, { phase: 'roll', finishCount: 0, card: null });
-    act(ps[0], { type: 'roll' });
-    if (room.card && room.card.type === 'quiz') {
-      const shown = game.publicState(room).card.choices;
-      assert.deepEqual([...shown].sort(), [...QUIZZES[room.card.idx].choices].sort());
-      act(ps[0], { type: 'reveal' });
-      positions.add(game.publicState(room).card.answer);
-    }
+  // こたえの 中身は だれにも 見えない（ホストにも）
+  for (const viewer of [room.hostToken, ps[0].token, ps[1].token]) {
+    const v = game.viewFor(room, viewer);
+    assert.equal(v.quiz.answer, undefined);
+    assert.equal(v.quiz.answeredCount, 3);
+    const json = JSON.stringify(v);
+    for (const p of ps) if (p.token !== viewer) assert.ok(!json.includes(p.token), 'tokens never leak');
+    assert.ok(!json.includes(room.hostToken) || viewer === room.hostToken);
   }
-  assert.ok(positions.size > 1, 'answer position should vary');
+  assert.equal(game.viewFor(room, ps[1].token).me.myAnswer, wrong);
+  assert.equal(game.viewFor(room, ps[0].token).me.myAnswer, ans);
+
+  host({ type: 'reveal' });
+  assert.equal(P(ps[0]).pos, Math.min(before[0] + 1, BOARD.length - 1));
+  assert.equal(P(ps[1]).pos, before[1], 'wrong answer stays');
+  assert.equal(P(ps[2]).pos, Math.min(before[2] + 2, BOARD.length - 1), 'quiz square doubles');
+  const pv = game.viewFor(room, ps[1].token);
+  assert.equal(pv.quiz.answer, ans);
+  assert.ok(pv.quiz.explain && pv.quiz.why);
+  assert.deepEqual(pv.me.result, { correct: false, move: 0 });
+  assert.equal(pv.players.find((p) => p.id === ps[0].id).result, undefined, 'players do not see others results');
+  const hv = game.viewFor(room, room.hostToken);
+  assert.equal(hv.players.find((p) => p.id === ps[0].id).result.correct, true);
+  assert.equal(hv.quiz.correctCount, 2);
 });
 
-test('answer is hidden before reveal', () => {
-  const { room, ps } = setup(1);
-  room.phase = 'card';
-  room.order = [ps[0].id];
-  room.card = { type: 'quiz', playerId: ps[0].id, idx: 0, answers: {}, revealed: false, bonus: false };
-  const pub = game.publicState(room);
-  assert.equal(pub.card.answer, undefined);
-  assert.equal(pub.card.explain, undefined);
-  assert.ok(!JSON.stringify(pub).includes(ps[0].token), 'token must never be public');
+test('rest skips the next dice but the player can still answer', () => {
+  const { room, ps, host, act, P } = setup(2);
+  host({ type: 'start' });
+  P(ps[0]).rest = 1;
+  host({ type: 'toQuiz' });
+  host({ type: 'reveal' });
+  host({ type: 'next' });
+  assert.equal(P(ps[0]).rolled, true);
+  assert.equal(P(ps[0]).last.rest, true);
+  assert.throws(() => act(ps[0], { type: 'roll' }), game.GameError);
+  host({ type: 'toQuiz' });
+  act(ps[0], { type: 'answer', choice: 0 });
 });
 
-test('talk reactions give hearts once per stamp', () => {
-  const { room, ps, act } = setup(3);
-  act(ps[0], { type: 'start' });
-  room.phase = 'card';
-  room.card = { type: 'talk', playerId: ps[0].id, idx: 0, reactions: [], shared: false };
-  act(ps[1], { type: 'react', stamp: '👍' });
-  act(ps[1], { type: 'react', stamp: '👍' }); // 2回目は むし
-  act(ps[1], { type: 'react', stamp: '😊' });
-  act(ps[2], { type: 'react', stamp: '👍' });
-  assert.throws(() => act(ps[0], { type: 'react', stamp: '👍' }), game.GameError);
-  assert.equal(room.players[0].hearts, 3);
-  assert.equal(room.players[1].hearts, 1);
-  assert.equal(room.players[2].hearts, 1);
-  act(ps[2], { type: 'next' }); // だれでも すすめられる
-  assert.equal(room.players[0].hearts, 4); // はなした ❤
-  assert.equal(room.phase, 'roll');
-  assert.equal(room.order[room.turn], ps[1].id);
+test('square mode skips the quiz when nobody is on a quiz square', () => {
+  const { room, host, P, ps } = setup(1, { quizMode: 'square' });
+  host({ type: 'start' });
+  P(ps[0]).rolled = true; P(ps[0]).chance = false;
+  host({ type: 'toQuiz' });
+  assert.equal(room.phase, 'dice');
+  assert.equal(room.round, 2);
 });
 
-test('rest skips a turn', () => {
-  const { room, ps, act } = setup(2);
-  act(ps[0], { type: 'start' });
-  room.players[1].rest = 1;
-  room.phase = 'card';
-  room.card = { type: 'event', playerId: ps[0].id, key: 'greet', from: 0, to: 1 };
-  act(ps[0], { type: 'next' });
-  assert.equal(room.order[room.turn], ps[0].id);
-  assert.equal(room.players[1].rest, 0);
-});
-
-test('offline current player can be skipped by others', () => {
-  const { room, ps, online, act } = setup(2);
-  act(ps[0], { type: 'start' });
-  assert.throws(() => act(ps[1], { type: 'skip' }), game.GameError);
-  online.delete(ps[0].id);
-  act(ps[1], { type: 'skip' });
-  assert.equal(room.order[room.turn], ps[1].id);
-});
-
-test('full games always end (both modes, both lengths)', () => {
-  for (const length of ['short', 'normal']) {
-    for (const endMode of ['first', 'all']) {
-      for (let g = 0; g < 30; g++) {
-        const { room, ps, act } = setup(4, { length, endMode });
-        act(ps[0], { type: 'start' });
-        let guard = 0;
-        while (room.phase !== 'ended' && guard++ < 2000) playTurn(room, ps, act);
-        assert.equal(room.phase, 'ended', `${length}/${endMode} did not end`);
-        if (endMode === 'all') assert.ok(room.players.every((p) => p.rank));
-        else assert.ok(room.players.some((p) => p.rank === 1));
-      }
+test('games end in a reasonable number of rounds (15-20 minute session)', () => {
+  const rounds = [];
+  for (let g = 0; g < 300; g++) {
+    const { room, ps, host, act } = setup(5);
+    host({ type: 'start' });
+    let guard = 0;
+    while (room.phase !== 'ended' && guard++ < 100) {
+      for (const p of ps) if (!room.players.find((x) => x.id === p.id).rolled) act(p, { type: 'roll' });
+      host({ type: 'toQuiz' });
+      const ans = correctChoice(room);
+      ps.forEach((p, i) => act(p, { type: 'answer', choice: i % 3 === 0 ? (ans + 1) % 3 : ans })); // だいたい 2/3 が せいかい
+      host({ type: 'reveal' });
+      host({ type: 'next' });
     }
+    assert.equal(room.phase, 'ended');
+    rounds.push(room.round);
   }
+  const avg = rounds.reduce((a, b) => a + b, 0) / rounds.length;
+  assert.ok(avg >= 4 && avg <= 8, `average rounds ${avg}`);
 });
 
-test('restart resets the game, late joiners are added to the order', () => {
-  const { room, ps, act } = setup(2, { length: 'short', endMode: 'first' });
-  act(ps[0], { type: 'start' });
+test('late join, kick, end and restart', () => {
+  const { room, ps, host, P } = setup(2);
+  host({ type: 'start' });
+  P(ps[0]).pos = 5; P(ps[1]).pos = 3;
   const late = game.addPlayer(room, { name: 'Late' });
-  assert.ok(room.order.includes(late.id));
-  act(ps[0], { type: 'end' });
+  assert.equal(late.pos, 3, 'late joiner starts with the last player');
+  assert.throws(() => game.addPlayer(room, { name: 'Late' }), game.GameError);
+  host({ type: 'kick', playerId: late.id });
+  assert.equal(room.players.length, 2);
+  host({ type: 'end' });
   assert.equal(room.phase, 'ended');
-  act(ps[1], { type: 'restart' });
+  assert.ok(game.viewFor(room, room.hostToken).ranking.length === 2);
+  host({ type: 'restart' });
   assert.equal(room.phase, 'lobby');
-  assert.ok(room.players.every((p) => p.pos === 0 && p.hearts === 0));
+  assert.ok(room.players.every((p) => p.pos === 0 && p.correct === 0));
 });
 
-test('rejects strangers and unknown actions', () => {
-  const { room, ps, act } = setup(1);
-  assert.throws(() => game.act(room, 'nope', { type: 'start' }), game.GameError);
-  assert.throws(() => act(ps[0], { type: 'hack' }), game.GameError);
+test('names are validated', () => {
+  const { room } = setup(0);
+  assert.throws(() => game.addPlayer(room, { name: '  ' }), game.GameError);
+  assert.equal(game.addPlayer(room, { name: '<b>{x|y}' }).name, 'bxy');
 });

@@ -1,12 +1,19 @@
 'use strict';
 // =============================================================
 //  ゲームのルール（サーバーだけが 状態を かえる）
+//
+//  ながれ（1ラウンド）:
+//   ① dice   … 参加者が それぞれの スマホで サイコロを ふる（同時）
+//   ② quiz   … 全員が クイズに こたえる（こたえは だれにも 見えない）
+//   ③ reveal … ホストが 答え合わせ。せいかいの 人だけ 自動で すすむ
+//   → 次のラウンドへ。だれかが ゴールしたら そのラウンドで おわり
 // =============================================================
 const crypto = require('crypto');
-const { EVENTS, BOARDS, QUIZZES, TALKS, AVATARS, STAMPS } = require('./content');
+const { SQUARES, BOARD, QUIZZES, CATEGORIES, AVATARS } = require('./content');
 
-const MAX_PLAYERS = 8;
-const MAX_LOG = 40;
+const MAX_PLAYERS = 30;
+const MAX_LOG = 60;
+const GOAL = BOARD.length - 1;
 
 class GameError extends Error {}
 
@@ -23,380 +30,324 @@ function shuffled(n) {
 }
 
 function cleanName(name) {
-  const s = String(name ?? '').replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, 12);
+  const s = String(name ?? '').replace(/[\u0000-\u001f\u007f<>{}|]/g, '').trim().slice(0, 12);
   if (!s) throw new GameError('なまえを {入|い}れてください');
   return s;
 }
 
-function cleanAvatar(avatar) {
-  return AVATARS.includes(avatar) ? avatar : AVATARS[rand(AVATARS.length)];
-}
-
 function cleanSettings(s = {}) {
-  return {
-    length: BOARDS[s.length] ? s.length : 'normal',
-    endMode: s.endMode === 'first' ? 'first' : 'all',
-  };
+  return { quizMode: s.quizMode === 'square' ? 'square' : 'every' };
 }
 
 function createRoom(code, settings) {
   const now = Date.now();
   return {
     code,
+    hostToken: newId(18),
     createdAt: now,
     updatedAt: now,
     rev: 0,
+    seq: 0,
     settings: cleanSettings(settings),
     phase: 'lobby',
+    round: 0,
     players: [],
-    order: [],
-    turn: 0,
-    round: 1,
-    card: null,
-    roll: null,
-    decks: { quiz: [], talk: [] },
+    quiz: null,
+    decks: { quiz: [] },
     log: [],
-    finishCount: 0,
-    seq: 0,
   };
-}
-
-function boardOf(room) {
-  return BOARDS[room.settings.length];
-}
-function goalIndex(room) {
-  return boardOf(room).length - 1;
 }
 
 function addLog(room, text) {
-  room.log.push({ id: ++room.seq, t: Date.now(), text });
+  room.log.push({ id: ++room.seq, round: room.round, text });
   if (room.log.length > MAX_LOG) room.log.splice(0, room.log.length - MAX_LOG);
 }
 
-function getPlayer(room, id) {
-  return room.players.find((p) => p.id === id);
-}
-function playerByToken(room, token) {
-  return room.players.find((p) => p.token === token);
-}
-function currentPlayer(room) {
-  return getPlayer(room, room.order[room.turn]);
+const getPlayer = (room, id) => room.players.find((p) => p.id === id);
+const playerByToken = (room, token) => (token ? room.players.find((p) => p.token === token) : undefined);
+const isHost = (room, token) => !!token && token === room.hostToken;
+
+function freshStats(p) {
+  Object.assign(p, { pos: 0, rest: 0, rolled: false, chance: false, last: null, correct: 0, goalRound: null });
 }
 
 function addPlayer(room, { name, avatar }) {
-  if (room.phase === 'ended') throw new GameError('このゲームは もう おわりました');
   if (room.players.length >= MAX_PLAYERS) throw new GameError(`へやが いっぱいです（${MAX_PLAYERS}{人|にん}まで）`);
   const n = cleanName(name);
   if (room.players.some((p) => p.name === n)) throw new GameError('おなじ なまえの {人|ひと}が います。ちがう なまえに してください');
-  const player = {
-    id: newId(6),
-    token: newId(18),
-    name: n,
-    avatar: cleanAvatar(avatar),
-    pos: 0,
-    rest: 0,
-    hearts: 0,
-    correct: 0,
-    rank: null,
-    joinedAt: Date.now(),
-  };
-  room.players.push(player);
-  if (room.phase !== 'lobby') {
-    room.order.push(player.id);
-    addLog(room, `${player.name}さんが とちゅうから さんかしました`);
+  const p = { id: newId(6), token: newId(18), name: n, avatar: AVATARS.includes(avatar) ? avatar : AVATARS[rand(AVATARS.length)], joinedAt: Date.now() };
+  freshStats(p);
+  if (room.phase !== 'lobby' && room.phase !== 'ended' && room.players.length) {
+    // とちゅう参加: いちばん うしろの 人と 同じ マスから
+    p.pos = Math.min(...room.players.map((x) => x.pos));
+    addLog(room, `👋 ${p.name}さんが とちゅうから さんか`);
   }
-  return player;
-}
-
-function draw(room, kind) {
-  const pool = kind === 'quiz' ? QUIZZES : TALKS;
-  if (!room.decks[kind].length) room.decks[kind] = shuffled(pool.length);
-  return room.decks[kind].pop();
-}
-
-function finish(room, p) {
-  if (p.rank) return;
-  p.pos = goalIndex(room);
-  p.rank = ++room.finishCount;
-  addLog(room, `🎉 ${p.name}さんが ゴール！（${p.rank}ばん）`);
+  room.players.push(p);
+  return p;
 }
 
 function moveBy(room, p, steps) {
-  if (p.rank) return;
-  p.pos = Math.max(0, Math.min(goalIndex(room), p.pos + steps));
-  if (p.pos === goalIndex(room)) finish(room, p);
+  if (p.goalRound) return;
+  p.pos = Math.max(0, Math.min(GOAL, p.pos + steps));
+  if (p.pos === GOAL) {
+    p.goalRound = room.round;
+    addLog(room, `🏆 ${p.name}さん ゴール！`);
+  }
 }
 
-// マスに とまった ときの しょり
-function land(room, p) {
-  const key = boardOf(room)[p.pos];
-  if (key === 'goal') {
-    room.card = { type: 'goal', playerId: p.id, rank: p.rank };
-    return;
+function draw(room) {
+  if (!room.decks.quiz.length) room.decks.quiz = shuffled(QUIZZES.length);
+  return room.decks.quiz.pop();
+}
+
+// ---- ラウンド ----
+function beginRound(room) {
+  room.round++;
+  room.phase = 'dice';
+  room.quiz = null;
+  for (const p of room.players) {
+    p.chance = false;
+    p.rolled = false;
+    p.last = null;
+    if (p.goalRound) p.rolled = true; // ゴールした人は クイズだけ
+    else if (p.rest > 0) {
+      p.rest--;
+      p.rolled = true;
+      p.last = { id: ++room.seq, round: room.round, rest: true };
+      addLog(room, `💤 ${p.name}さんは サイコロ おやすみ`);
+    }
   }
-  if (key === 'quiz') {
-    const idx = draw(room, 'quiz');
-    // せんたくしの じゅんばんを まぜる（いつも A が せいかい に ならないように）
-    room.card = { type: 'quiz', playerId: p.id, idx, perm: shuffled(QUIZZES[idx].choices.length), answers: {}, revealed: false, bonus: false };
-    return;
-  }
-  if (key === 'talk') {
-    room.card = { type: 'talk', playerId: p.id, idx: draw(room, 'talk'), reactions: [], shared: false };
-    return;
-  }
-  const ev = EVENTS[key];
-  if (!ev) {
-    room.card = null;
-    return;
-  }
+  addLog(room, `― ラウンド ${room.round} ―`);
+}
+
+function roll(room, p, auto = false) {
+  const value = rand(6) + 1;
   const from = p.pos;
-  if (ev.move) {
-    moveBy(room, p, ev.move);
-    addLog(room, `${p.name}さん：${ev.move > 0 ? ev.move + 'マス すすむ' : -ev.move + 'マス もどる'}`);
-  }
-  if (ev.rest) {
-    p.rest += ev.rest;
-    addLog(room, `${p.name}さん：1かい やすみ`);
-  }
-  if (ev.all) {
-    for (const q of room.players) moveBy(room, q, ev.all);
-    addLog(room, `みんな ${ev.all}マス すすむ！`);
-  }
-  room.card = { type: 'event', playerId: p.id, key, from, to: p.pos };
+  moveBy(room, p, value);
+  const landed = p.pos;
+  const key = BOARD[landed];
+  const sq = SQUARES[key];
+  if (sq.type === 'quiz') p.chance = true;
+  if (sq.move) moveBy(room, p, sq.move);
+  if (sq.rest) p.rest += sq.rest;
+  if (sq.all) for (const q of room.players) moveBy(room, q, sq.all);
+  p.rolled = true;
+  p.last = { id: ++room.seq, round: room.round, value, from, landed, to: p.pos, key, auto };
+  addLog(room, `🎲 ${p.name}さん ${value} → ${landed}マス「${plain(sq.label)}」${auto ? '（じどう）' : ''}`);
 }
 
-function allFinished(room) {
-  const active = room.players.filter((p) => room.order.includes(p.id));
-  return active.length > 0 && active.every((p) => p.rank);
+const plain = (s) => String(s || '').replace(/\{([^|{}]+)\|[^{}]+\}/g, '$1');
+
+function quizPerm(q) {
+  return q.perm || QUIZZES[q.idx].choices.map((_, i) => i);
+}
+function quizAnswer(q) {
+  return quizPerm(q).indexOf(QUIZZES[q.idx].answer);
 }
 
-function shouldEnd(room) {
-  if (room.settings.endMode === 'first' && room.finishCount > 0) return true;
-  return allFinished(room);
+function anyoneAtGoal(room) {
+  return room.players.some((p) => p.goalRound);
+}
+
+function startQuizOrNext(room) {
+  const chance = room.players.some((p) => p.chance);
+  if (room.settings.quizMode === 'square' && !chance) {
+    addLog(room, 'クイズマスに とまった 人は いません');
+    if (anyoneAtGoal(room)) return endGame(room);
+    return beginRound(room);
+  }
+  const idx = draw(room);
+  room.quiz = { idx, perm: shuffled(QUIZZES[idx].choices.length), answers: {}, results: null };
+  room.phase = 'quiz';
+  addLog(room, `❓ クイズ：${plain(QUIZZES[idx].q).slice(0, 24)}…`);
+}
+
+function reveal(room) {
+  const q = room.quiz;
+  const ans = quizAnswer(q);
+  q.results = {};
+  let ok = 0;
+  for (const p of room.players) {
+    const choice = q.answers[p.id];
+    const correct = choice === ans;
+    let move = 0;
+    if (correct) {
+      ok++;
+      p.correct++;
+      if (!p.goalRound) {
+        move = p.chance ? 2 : 1;
+        moveBy(room, p, move);
+      }
+    }
+    q.results[p.id] = { choice: choice ?? null, correct, move };
+  }
+  room.phase = 'reveal';
+  addLog(room, `✅ 答え合わせ：せいかい ${ok}/${room.players.length}人`);
 }
 
 function endGame(room) {
   room.phase = 'ended';
-  room.card = null;
-  addLog(room, 'ゲーム おわり！ おつかれさまでした');
+  addLog(room, '🎉 ゲーム おわり！');
 }
 
-function nextTurn(room) {
-  room.card = null;
-  if (shouldEnd(room)) return endGame(room);
-  const n = room.order.length;
-  for (let guard = 0; guard < n * 10; guard++) {
-    room.turn = (room.turn + 1) % n;
-    if (room.turn === 0) room.round++;
-    const p = currentPlayer(room);
-    if (!p || p.rank) continue;
-    if (p.rest > 0) {
-      p.rest--;
-      addLog(room, `💤 ${p.name}さんは おやすみ`);
-      continue;
-    }
-    room.phase = 'roll';
-    return;
-  }
-  endGame(room);
+function ranking(room) {
+  return room.players.slice().sort((a, b) =>
+    b.pos - a.pos || (a.goalRound ?? 999) - (b.goalRound ?? 999) || b.correct - a.correct || a.joinedAt - b.joinedAt);
 }
 
-// 画面に 出す じゅんばん（perm）での せいかいの ばんごう
-function quizPerm(c) {
-  return c.perm || QUIZZES[c.idx].choices.map((_, i) => i);
-}
-function quizAnswer(c) {
-  return quizPerm(c).indexOf(QUIZZES[c.idx].answer);
-}
-
-function reveal(room) {
-  const c = room.card;
-  if (!c || c.type !== 'quiz' || c.revealed) return;
-  const answer = quizAnswer(c);
-  c.revealed = true;
-  for (const [pid, choice] of Object.entries(c.answers)) {
-    const p = getPlayer(room, pid);
-    if (p && choice === answer) p.correct++;
-  }
-  const me = getPlayer(room, c.playerId);
-  if (me && c.answers[me.id] === answer && !me.rank) {
-    c.bonus = true;
-    moveBy(room, me, 1);
-    addLog(room, `⭕ ${me.name}さん せいかい！ 1マス すすむ`);
-  } else if (me) {
-    addLog(room, `${me.name}さん：こたえを たしかめよう`);
-  }
-}
-
-// プレイヤーの そうさ
-// ctx.online: 今 つながっている プレイヤーIDの Set
+// ---- そうさ ----
+// ctx.online: いま つながっている 参加者IDの Set
 function act(room, token, action, ctx = {}) {
   const online = ctx.online || new Set();
-  const me = playerByToken(room, token);
-  if (!me) throw new GameError('この へやの メンバーでは ありません');
   const type = action && action.type;
-  const cur = currentPlayer(room);
-
-  switch (type) {
-    case 'settings': {
-      if (room.phase !== 'lobby') throw new GameError('ゲーム{中|ちゅう}は かえられません');
-      room.settings = cleanSettings({ ...room.settings, ...action.settings });
-      break;
-    }
-    case 'start': {
-      if (room.phase !== 'lobby') throw new GameError('もう はじまっています');
-      room.order = room.players.map((p) => p.id);
-      room.turn = 0;
-      room.round = 1;
-      room.phase = 'roll';
-      addLog(room, `ゲーム スタート！ さいしょは ${room.players[0].name}さん`);
-      break;
-    }
-    case 'roll': {
-      if (room.phase !== 'roll') throw new GameError('いまは サイコロを ふれません');
-      if (cur.id !== me.id) throw new GameError(`いまは ${cur.name}さんの ばんです`);
-      const value = rand(6) + 1;
-      room.roll = { id: ++room.seq, value, by: me.id, from: me.pos };
-      addLog(room, `🎲 ${me.name}さん：${value}`);
-      moveBy(room, me, value);
-      room.roll.to = me.pos;
-      room.phase = 'card';
-      land(room, me);
-      if (!room.card) nextTurn(room);
-      break;
-    }
-    case 'answer': {
-      const c = room.card;
-      if (room.phase !== 'card' || !c || c.type !== 'quiz' || c.revealed) throw new GameError('いまは こたえられません');
-      const choice = Number(action.choice);
-      if (!Number.isInteger(choice) || choice < 0 || choice >= QUIZZES[c.idx].choices.length) throw new GameError('こたえを えらんでください');
-      c.answers[me.id] = choice;
-      const waiting = room.players.filter((p) => online.has(p.id) && c.answers[p.id] === undefined);
-      const curAnswered = c.answers[c.playerId] !== undefined;
-      if (curAnswered && waiting.length === 0) reveal(room);
-      break;
-    }
-    case 'reveal': {
-      const c = room.card;
-      if (room.phase !== 'card' || !c || c.type !== 'quiz') throw new GameError('いまは できません');
-      reveal(room);
-      break;
-    }
-    case 'react': {
-      const c = room.card;
-      if (room.phase !== 'card' || !c || c.type !== 'talk') throw new GameError('いまは できません');
-      if (!STAMPS.includes(action.stamp)) throw new GameError('スタンプを えらんでください');
-      if (c.playerId === me.id) throw new GameError('ほかの {人|ひと}の スタンプを まとう');
-      if (c.reactions.some((r) => r.from === me.id && r.stamp === action.stamp)) break; // おなじスタンプは1回
-      const firstFromMe = !c.reactions.some((r) => r.from === me.id);
-      c.reactions.push({ id: ++room.seq, from: me.id, stamp: action.stamp });
-      const speaker = getPlayer(room, c.playerId);
-      if (speaker) speaker.hearts++;
-      if (firstFromMe) me.hearts++; // きいてくれた人にも ❤
-      break;
-    }
-    case 'next': {
-      if (room.phase !== 'card') throw new GameError('いまは できません');
-      const c = room.card;
-      if (c && c.type === 'quiz' && !c.revealed) throw new GameError('さきに こたえを {見|み}てね');
-      if (c && c.type === 'talk' && !c.shared) {
-        c.shared = true;
-        const speaker = getPlayer(room, c.playerId);
-        if (speaker) speaker.hearts++; // はなしてくれた人に ❤
-      }
-      nextTurn(room);
-      break;
-    }
-    case 'skip': {
-      if (room.phase !== 'roll') throw new GameError('いまは できません');
-      if (online.has(cur.id) && cur.id !== me.id) throw new GameError(`${cur.name}さんは つながっています。まってね`);
-      addLog(room, `⏭️ ${cur.name}さんの ばんを とばしました`);
-      nextTurn(room);
-      break;
-    }
-    case 'end': {
-      if (room.phase === 'lobby' || room.phase === 'ended') throw new GameError('いまは できません');
-      endGame(room);
-      break;
-    }
-    case 'restart': {
-      if (room.phase !== 'ended') throw new GameError('いまは できません');
-      for (const p of room.players) Object.assign(p, { pos: 0, rest: 0, hearts: 0, correct: 0, rank: null });
-      Object.assign(room, { phase: 'lobby', order: [], turn: 0, round: 1, card: null, roll: null, finishCount: 0 });
-      addLog(room, 'もう いちど あそぼう！');
-      break;
-    }
-    case 'leave': {
-      if (room.phase !== 'lobby') throw new GameError('ゲーム{中|ちゅう}は ぬけられません');
-      room.players = room.players.filter((p) => p.id !== me.id);
-      break;
-    }
-    default:
-      throw new GameError('わからない そうさです');
+  if (isHost(room, token)) hostAct(room, type, action, online);
+  else {
+    const me = playerByToken(room, token);
+    if (!me) throw new GameError('この へやの メンバーでは ありません');
+    playerAct(room, me, type, action);
   }
   room.rev++;
   room.updatedAt = Date.now();
 }
 
-// ---- 画面に おくる データ（ひみつの token や こたえは かくす） ----
+function hostAct(room, type, action, online) {
+  switch (type) {
+    case 'settings':
+      if (room.phase !== 'lobby') throw new GameError('ゲーム中は かえられません');
+      room.settings = cleanSettings({ ...room.settings, ...action.settings });
+      return;
+    case 'start':
+      if (room.phase !== 'lobby') throw new GameError('もう はじまっています');
+      if (!room.players.length) throw new GameError('参加者が まだ いません');
+      addLog(room, `ゲーム スタート！（${room.players.length}人）`);
+      return beginRound(room);
+    case 'autoRoll': // まだ ふっていない 人の かわりに ふる
+      if (room.phase !== 'dice') throw new GameError('いまは できません');
+      for (const p of room.players) if (!p.rolled && (!action.offlineOnly || !online.has(p.id))) roll(room, p, true);
+      return;
+    case 'toQuiz':
+      if (room.phase !== 'dice') throw new GameError('いまは できません');
+      for (const p of room.players) if (!p.rolled) roll(room, p, true);
+      return startQuizOrNext(room);
+    case 'reveal':
+      if (room.phase !== 'quiz') throw new GameError('いまは できません');
+      return reveal(room);
+    case 'next':
+      if (room.phase !== 'reveal') throw new GameError('いまは できません');
+      if (anyoneAtGoal(room)) return endGame(room);
+      return beginRound(room);
+    case 'end':
+      if (room.phase === 'lobby' || room.phase === 'ended') throw new GameError('いまは できません');
+      return endGame(room);
+    case 'restart':
+      if (room.phase !== 'ended') throw new GameError('いまは できません');
+      for (const p of room.players) freshStats(p);
+      Object.assign(room, { phase: 'lobby', round: 0, quiz: null });
+      return addLog(room, 'もう いちど！');
+    case 'kick': {
+      const p = getPlayer(room, action.playerId);
+      if (!p) throw new GameError('その 参加者は いません');
+      room.players = room.players.filter((x) => x !== p);
+      if (room.quiz) delete room.quiz.answers[p.id];
+      return addLog(room, `${p.name}さんを リストから はずしました`);
+    }
+    default:
+      throw new GameError('わからない そうさです');
+  }
+}
+
+function playerAct(room, me, type, action) {
+  switch (type) {
+    case 'roll':
+      if (room.phase !== 'dice') throw new GameError('いまは サイコロを ふれません');
+      if (me.rolled) throw new GameError('この ラウンドは もう ふりました');
+      return roll(room, me);
+    case 'answer': {
+      if (room.phase !== 'quiz') throw new GameError('いまは こたえられません');
+      if (room.quiz.answers[me.id] !== undefined) throw new GameError('もう こたえを {確定|かくてい}しました');
+      const choice = Number(action.choice);
+      if (!Number.isInteger(choice) || choice < 0 || choice >= QUIZZES[room.quiz.idx].choices.length) throw new GameError('こたえを えらんでください');
+      room.quiz.answers[me.id] = choice;
+      return;
+    }
+    default:
+      throw new GameError('わからない そうさです');
+  }
+}
+
+// ---- 画面に おくる データ ----
+// ひみつ（token・答え合わせ前の こたえ・せいかい）は おくらない
 function squareView(key) {
-  if (key === 'start') return { kind: 'start', icon: '🏁', label: 'スタート' };
-  if (key === 'goal') return { kind: 'goal', icon: '🏆', label: 'ゴール' };
-  if (key === 'quiz') return { kind: 'quiz', icon: '❓', label: 'クイズ' };
-  if (key === 'talk') return { kind: 'talk', icon: '💬', label: 'おはなし' };
-  const ev = EVENTS[key];
-  let label = '';
-  if (ev.move > 0) label = `+${ev.move}`;
-  else if (ev.move < 0) label = `${ev.move}`;
-  else if (ev.rest) label = 'やすみ';
-  else if (ev.all) label = 'みんな+' + ev.all;
-  return { kind: ev.tone, icon: ev.icon, label };
+  const s = SQUARES[key];
+  return { key, type: s.type, icon: s.icon, label: s.label, text: s.text, sub: s.sub || '' };
 }
 
-function cardView(room) {
-  const c = room.card;
-  if (!c) return null;
-  const base = { type: c.type, playerId: c.playerId };
-  if (c.type === 'event') {
-    const ev = EVENTS[c.key];
-    return { ...base, icon: ev.icon, tone: ev.tone, text: ev.text, sub: ev.sub, from: c.from, to: c.to };
+function quizView(room, viewer) {
+  const q = room.quiz;
+  if (!q) return null;
+  const src = QUIZZES[q.idx];
+  const v = {
+    icon: src.icon,
+    cat: CATEGORIES[src.cat] || '',
+    q: src.q,
+    choices: quizPerm(q).map((i) => src.choices[i]),
+    answeredCount: Object.keys(q.answers).filter((id) => getPlayer(room, id)).length,
+    revealed: !!q.results,
+  };
+  if (q.results) {
+    const counts = v.choices.map(() => 0);
+    for (const r of Object.values(q.results)) if (r.choice !== null) counts[r.choice]++;
+    Object.assign(v, {
+      answer: quizAnswer(q), explain: src.explain, why: src.why, counts,
+      correctCount: Object.values(q.results).filter((r) => r.correct).length,
+    });
   }
-  if (c.type === 'quiz') {
-    const q = QUIZZES[c.idx];
-    const v = { ...base, icon: q.icon, q: q.q, choices: quizPerm(c).map((i) => q.choices[i]), revealed: c.revealed, answered: Object.keys(c.answers) };
-    if (c.revealed) Object.assign(v, { answer: quizAnswer(c), explain: q.explain, answers: c.answers, bonus: c.bonus });
-    return v;
-  }
-  if (c.type === 'talk') {
-    const t = TALKS[c.idx];
-    return { ...base, icon: t.icon, q: t.q, reactions: c.reactions };
-  }
-  if (c.type === 'goal') return { ...base, rank: c.rank };
-  return base;
+  return v;
 }
 
-function publicState(room, online = new Set()) {
-  return {
+function playerSummary(room, p, online, viewerIsHost) {
+  const v = {
+    id: p.id, name: p.name, avatar: p.avatar, pos: p.pos, online: online.has(p.id),
+    rolled: p.rolled, rest: p.rest, chance: p.chance, correct: p.correct, goalRound: p.goalRound,
+    answered: !!(room.quiz && room.quiz.answers[p.id] !== undefined),
+    last: p.last ? { ...p.last } : null,
+  };
+  if (room.quiz && room.quiz.results && room.quiz.results[p.id]) {
+    const r = room.quiz.results[p.id];
+    v.result = viewerIsHost ? { correct: r.correct, move: r.move, answered: r.choice !== null } : undefined;
+  }
+  return v;
+}
+
+function viewFor(room, token, online = new Set()) {
+  const host = isHost(room, token);
+  const me = host ? null : playerByToken(room, token);
+  const view = {
     code: room.code,
     rev: room.rev,
+    role: host ? 'host' : 'player',
     phase: room.phase,
-    settings: room.settings,
     round: room.round,
-    currentId: room.phase === 'roll' || room.phase === 'card' ? room.order[room.turn] : null,
-    order: room.order,
-    players: room.players.map((p) => ({
-      id: p.id, name: p.name, avatar: p.avatar, pos: p.pos, rest: p.rest,
-      hearts: p.hearts, correct: p.correct, rank: p.rank, online: online.has(p.id),
-    })),
-    board: boardOf(room).map(squareView),
-    card: cardView(room),
-    roll: room.roll,
-    log: room.log.slice(-12),
-    stamps: STAMPS,
+    settings: room.settings,
+    goal: GOAL,
+    board: BOARD.map(squareView),
+    players: room.players.map((p) => playerSummary(room, p, online, host)),
+    quiz: quizView(room, me),
+    ranking: room.phase === 'ended' ? ranking(room).map((p) => p.id) : null,
   };
+  if (host) view.log = room.log.slice(-25);
+  if (me) {
+    const r = room.quiz && room.quiz.results && room.quiz.results[me.id];
+    view.me = {
+      id: me.id,
+      myAnswer: room.quiz ? room.quiz.answers[me.id] ?? null : null,
+      result: r ? { correct: r.correct, move: r.move } : null,
+    };
+  }
+  return view;
 }
 
 module.exports = {
-  GameError, createRoom, addPlayer, act, publicState, playerByToken, cleanSettings,
-  AVATARS, MAX_PLAYERS,
+  GameError, createRoom, addPlayer, act, viewFor, playerByToken, isHost, cleanSettings,
+  AVATARS, MAX_PLAYERS, BOARD, SQUARES, QUIZZES,
 };
