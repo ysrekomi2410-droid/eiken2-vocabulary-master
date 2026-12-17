@@ -20,8 +20,8 @@ const EVENTS = {
   missEvent: { icon: '📅', tone: 'bad',  move: -1, text: '{地域|ちいき}の イベントを {知|し}らず、{参加|さんか}できなかった…', sub: '1マス もどる' },
   noise:     { icon: '🔊', tone: 'bad',  move: -1, text: '{夜|よる} おそく {大|おお}きな {音|おと}を {出|だ}して しまった…', sub: '1マス もどる' },
   circular:  { icon: '📋', tone: 'bad',  move: -1, text: '{回覧板|かいらんばん}を {読|よ}まずに {大事|だいじ}な お{知|し}らせを {見|み}のがした…', sub: '1マス もどる' },
-  flowers:   { icon: '🌷', tone: 'all',  all: 1,   text: 'みんなで {公園|こうえん}に {花|はな}を うえた！', sub: 'みんな 1マス すすむ' },
-  party:     { icon: '🍙', tone: 'all',  all: 1,   text: '{交流会|こうりゅうかい}で みんなで ごはんを {食|た}べた！', sub: 'みんな 1マス すすむ' },
+  onigiri:   { icon: '🍙', tone: 'all',  all: 1,   text: 'みんなで おにぎりを {作|つく}った！', sub: 'みんな 1マス すすむ' },
+  party:     { icon: '🍽️', tone: 'all',  all: 1,   text: '{交流会|こうりゅうかい}で みんなで ごはんを {食|た}べた！', sub: 'みんな 1マス すすむ' },
 };
 
 // ---- ボード（すごろくの マス） ----
@@ -29,12 +29,12 @@ const EVENTS = {
 const BOARDS = {
   normal: [
     'start', 'greet', 'quiz', 'talk', 'lostDay', 'quiz', 'taught', 'talk', 'missEvent', 'quiz',
-    'flowers', 'talk', 'sort', 'quiz', 'noise', 'talk', 'festival', 'quiz', 'lostWay', 'talk',
+    'onigiri', 'talk', 'sort', 'quiz', 'noise', 'talk', 'festival', 'quiz', 'lostWay', 'talk',
     'drill', 'quiz', 'talk', 'circular', 'quiz', 'cleanup', 'talk', 'quiz', 'party', 'goal',
   ],
   short: [
     'start', 'greet', 'quiz', 'talk', 'lostDay', 'quiz', 'festival', 'talk', 'missEvent', 'quiz',
-    'flowers', 'talk', 'quiz', 'taught', 'talk', 'noise', 'quiz', 'talk', 'party', 'goal',
+    'onigiri', 'talk', 'quiz', 'taught', 'talk', 'noise', 'quiz', 'talk', 'party', 'goal',
   ],
 };
 
