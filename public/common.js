@@ -6,9 +6,11 @@ window.SG = (() => {
   // ---------- 文字 ----------
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const RUBY = /\{([^|{}<>]+)\|([^{}<>]+)\}/g;
-  const furi = (s) => esc(s).replace(RUBY, '<ruby>$1<rt>$2</rt></ruby>'); // データ用（さきに エスケープ）
-  const furiAll = (html) => html.replace(RUBY, '<ruby>$1<rt>$2</rt></ruby>'); // 画面の テンプレート用
-  const plain = (s) => String(s ?? '').replace(/\{([^|{}]+)\|[^{}]+\}/g, '$1');
+  const EN = /\[\[([^\[\]]*)\]\]/g; // 日本語[[English]] → えいごの 行
+  const enHtml = (h) => h.replace(EN, '<span class="en" lang="en">$1</span>');
+  const furi = (s) => enHtml(esc(s).replace(RUBY, '<ruby>$1<rt>$2</rt></ruby>')); // データ用（さきに エスケープ）
+  const furiAll = (html) => enHtml(html.replace(RUBY, '<ruby>$1<rt>$2</rt></ruby>')); // 画面の テンプレート用
+  const plain = (s) => String(s ?? '').replace(EN, '').replace(/\{([^|{}]+)\|[^{}]+\}/g, '$1');
 
   // ---------- 保存（このブラウザだけ） ----------
   const store = {
@@ -16,7 +18,7 @@ window.SG = (() => {
     set(k, v) { try { localStorage.setItem('sugoroku.' + k, JSON.stringify(v)); } catch { /* ignore */ } },
     del(k) { try { localStorage.removeItem('sugoroku.' + k); } catch { /* ignore */ } },
   };
-  const prefs = store.get('prefs', { furi: true, sound: true });
+  const prefs = { furi: true, sound: true, en: true, ...store.get('prefs', {}) };
 
   // ---------- 効果音 ----------
   let actx = null;
@@ -49,14 +51,18 @@ window.SG = (() => {
   function setupTopbar() {
     const furiBtn = document.getElementById('furiToggle');
     const soundBtn = document.getElementById('soundToggle');
+    const enBtn = document.getElementById('enToggle');
     const apply = () => {
       document.body.classList.toggle('no-furi', !prefs.furi);
+      document.body.classList.toggle('no-en', !prefs.en);
+      enBtn.setAttribute('aria-pressed', String(prefs.en));
       furiBtn.setAttribute('aria-pressed', String(prefs.furi));
       soundBtn.setAttribute('aria-pressed', String(prefs.sound));
       soundBtn.textContent = prefs.sound ? '🔊' : '🔇';
       store.set('prefs', prefs);
     };
     furiBtn.onclick = () => { prefs.furi = !prefs.furi; apply(); };
+    enBtn.onclick = () => { prefs.en = !prefs.en; apply(); };
     soundBtn.onclick = () => { prefs.sound = !prefs.sound; apply(); if (prefs.sound) sfx.pop(); };
     apply();
   }
@@ -112,9 +118,9 @@ window.SG = (() => {
 
   // ---------- ボード ----------
   const KIND_TAG = {
-    good: ['good', '🌟 いいこと'], bad: ['bad', '💦 ざんねん'], all: ['all', '🤝 みんなで'],
-    quiz: ['quiz', '❓ クイズマス'], talk: ['talk', '💬 おはなし'], normal: ['normal', '💡 {豆知識|まめちしき}'],
-    goal: ['goal', '🏆 ゴール'], start: ['normal', '🏁 スタート'],
+    good: ['good', '🌟 いいこと[[Good luck]]'], bad: ['bad', '💦 ざんねん[[Bad luck]]'], all: ['all', '🤝 みんなで[[Everyone]]'],
+    quiz: ['quiz', '❓ クイズマス[[Quiz square]]'], talk: ['talk', '💬 おはなし[[Talk]]'], normal: ['normal', '💡 {豆知識|まめちしき}[[Tip]]'],
+    goal: ['goal', '🏆 ゴール[[Goal]]'], start: ['normal', '🏁 スタート[[Start]]'], blank: ['blank', '🌿 なにも なし[[Nothing]]'],
   };
 
   function boardHtml(view, { cols, meId = null, size = '' } = {}) {
@@ -131,8 +137,9 @@ window.SG = (() => {
         <div class="tokens">${toks}</div></div>`;
     }).join('')}</div>
     <div class="legend">
-      <span style="--c:#e5e5ee">💡 {豆知識|まめちしき}</span><span style="--c:#9fdcb7">🌟 いいこと</span><span style="--c:#f4b0b0">💦 ざんねん</span>
-      <span style="--c:#f2d36b">🤝 みんなで</span><span style="--c:#a7c6fb">❓ クイズ（せいかい +2）</span><span style="--c:#c8b2fb">💬 おはなし</span>
+      <span style="--c:#e5e5ee">💡 {豆知識|まめちしき}<i class="en-i"> Tip</i></span><span style="--c:#9fdcb7">🌟 いいこと<i class="en-i"> Good</i></span><span style="--c:#f4b0b0">💦 ざんねん<i class="en-i"> Bad</i></span>
+      <span style="--c:#f2d36b">🤝 みんなで<i class="en-i"> Everyone</i></span><span style="--c:#a7c6fb">❓ クイズ（せいかい +2）<i class="en-i"> Quiz: +2 if correct</i></span><span style="--c:#c8b2fb">💬 おはなし<i class="en-i"> Talk</i></span>
+      <span style="--c:#f6f6f2">🌿 なにも なし<i class="en-i"> Nothing</i></span>
     </div>`);
   }
 
@@ -196,8 +203,19 @@ window.SG = (() => {
     return changed;
   }
 
+  // ラウンドの しゅるい（3択・○×・ダメなのは？・アンケート ＋ ⚡/⭐）
+  function roundBadge(info, { big = false } = {}) {
+    if (!info || !info.formatInfo) return '';
+    const f = info.formatInfo;
+    const t = info.twistInfo;
+    return `<div class="round-badge fmt-${info.format} ${big ? 'big' : ''}">
+      <div class="rb-main"><span class="rb-ic">${esc(f.icon)}</span><span><b>${furi(f.name)}</b><small>${furi(f.desc)}</small></span></div>
+      ${t ? `<div class="rb-twist tw-${info.twist}"><span class="rb-ic">${esc(t.icon)}</span><span><b>${furi(t.name)}</b><small>${furi(t.desc)}</small></span></div>` : ''}
+    </div>`;
+  }
+
   const MARKS = ['A', 'B', 'C', 'D'];
   const medal = (i) => ['🥇', '🥈', '🥉'][i] || `${i + 1}`;
 
-  return { patch, esc, furi, furiAll, plain, store, prefs, sfx, setupTopbar, api, toast, connect, boardHtml, landingHtml, diceHtml, spinDice, confetti, MARKS, medal };
+  return { roundBadge, patch, esc, furi, furiAll, plain, store, prefs, sfx, setupTopbar, api, toast, connect, boardHtml, landingHtml, diceHtml, spinDice, confetti, MARKS, medal };
 })();

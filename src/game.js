@@ -9,7 +9,17 @@
 //   → 次のラウンドへ。だれかが ゴールしたら そのラウンドで おわり
 // =============================================================
 const crypto = require('crypto');
-const { SQUARES, BOARD, QUIZZES, CATEGORIES, AVATARS } = require('./content');
+const { SQUARES, BOARD, QUIZZES, OX, OX_QUIZZES, DAME_QUIZZES, SURVEYS, FORMATS, TWISTS, CATEGORIES, AVATARS } = require('./content');
+
+// ラウンドの しゅるいごとの 問題
+const POOLS = {
+  choice: QUIZZES,
+  ox: OX_QUIZZES.map((q) => ({ ...q, choices: OX })),
+  dame: DAME_QUIZZES,
+  survey: SURVEYS,
+};
+const SHUFFLE = { choice: true, dame: true, ox: false, survey: false };
+const srcOf = (q) => POOLS[q.format || 'choice'][q.idx];
 
 const MAX_PLAYERS = 30;
 const MAX_LOG = 60;
@@ -30,7 +40,7 @@ function shuffled(n) {
 }
 
 function cleanName(name) {
-  const s = String(name ?? '').replace(/[\u0000-\u001f\u007f<>{}|]/g, '').trim().slice(0, 12);
+  const s = String(name ?? '').replace(/[\u0000-\u001f\u007f<>{}|[\]]/g, '').trim().slice(0, 12);
   if (!s) throw new GameError('なまえを {入|い}れてください');
   return s;
 }
@@ -53,7 +63,8 @@ function createRoom(code, settings) {
     round: 0,
     players: [],
     quiz: null,
-    decks: { quiz: [] },
+    decks: {},
+    plan: null,
     log: [],
   };
 }
@@ -95,9 +106,24 @@ function moveBy(room, p, steps) {
   }
 }
 
-function draw(room) {
-  if (!room.decks.quiz.length) room.decks.quiz = shuffled(QUIZZES.length);
-  return room.decks.quiz.pop();
+function draw(room, format) {
+  room.decks = room.decks || {};
+  if (!room.decks[format] || !room.decks[format].length) room.decks[format] = shuffled(POOLS[format].length);
+  return room.decks[format].pop();
+}
+
+const pick = (arr) => arr[rand(arr.length)];
+
+// つぎの ラウンドの しゅるいを きめる（おなじ しゅるいが つづかないように）
+function planRound(room) {
+  const last = room.plan || {};
+  if (room.round <= 1) return { format: 'choice', twist: 'none' };
+  let formats = ['choice', 'ox', 'dame', 'survey'].filter((f) => f !== last.format);
+  if (room.surveyDone) formats = formats.filter((f) => f !== 'survey'); // アンケートは 1ゲーム 1回まで
+  const format = pick(formats);
+  if (format === 'survey') return { format, twist: 'none' };
+  const twists = ['none', 'none', 'speed', 'bonus'].filter((t) => t === 'none' || t !== last.twist);
+  return { format, twist: pick(twists) };
 }
 
 // ---- ラウンド ----
@@ -117,7 +143,9 @@ function beginRound(room) {
       addLog(room, `💤 ${p.name}さんは サイコロ おやすみ`);
     }
   }
-  addLog(room, `― ラウンド ${room.round} ―`);
+  room.plan = planRound(room);
+  if (room.plan.format === 'survey') room.surveyDone = true;
+  addLog(room, `― ラウンド ${room.round}：${plain(FORMATS[room.plan.format].name)}${room.plan.twist !== 'none' ? ' ' + TWISTS[room.plan.twist].icon + TWISTS[room.plan.twist].name : ''} ―`);
 }
 
 function roll(room, p, auto = false) {
@@ -136,13 +164,14 @@ function roll(room, p, auto = false) {
   addLog(room, `🎲 ${p.name}さん ${value} → ${landed}マス「${plain(sq.label)}」${auto ? '（じどう）' : ''}`);
 }
 
-const plain = (s) => String(s || '').replace(/\{([^|{}]+)\|[^{}]+\}/g, '$1');
+const plain = (s) => String(s || '').replace(/\[\[[^\[\]]*\]\]/g, '').replace(/\{([^|{}]+)\|[^{}]+\}/g, '$1');
 
 function quizPerm(q) {
-  return q.perm || QUIZZES[q.idx].choices.map((_, i) => i);
+  return q.perm || srcOf(q).choices.map((_, i) => i);
 }
 function quizAnswer(q) {
-  return quizPerm(q).indexOf(QUIZZES[q.idx].answer);
+  const a = srcOf(q).answer;
+  return a === undefined ? null : quizPerm(q).indexOf(a); // アンケートは せいかい なし
 }
 
 function anyoneAtGoal(room) {
@@ -156,33 +185,52 @@ function startQuizOrNext(room) {
     if (anyoneAtGoal(room)) return endGame(room);
     return beginRound(room);
   }
-  const idx = draw(room);
-  room.quiz = { idx, perm: shuffled(QUIZZES[idx].choices.length), answers: {}, results: null };
+  const plan = room.plan || { format: 'choice', twist: 'none' };
+  const idx = draw(room, plan.format);
+  const n = POOLS[plan.format][idx].choices.length;
+  room.quiz = {
+    format: plan.format, twist: plan.twist, idx,
+    perm: SHUFFLE[plan.format] ? shuffled(n) : null,
+    answers: {}, times: {}, startedAt: Date.now(), results: null,
+  };
   room.phase = 'quiz';
-  addLog(room, `❓ クイズ：${plain(QUIZZES[idx].q).slice(0, 24)}…`);
+  addLog(room, `${FORMATS[plan.format].icon} ${plain(POOLS[plan.format][idx].q).slice(0, 24)}…`);
 }
 
 function reveal(room) {
   const q = room.quiz;
   const ans = quizAnswer(q);
+  const survey = q.format === 'survey';
   q.results = {};
+  // ⚡スピード: せいかいした 人の うち はやい 3人
+  const fast = new Set();
+  if (q.twist === 'speed' && !survey) {
+    room.players.filter((p) => q.answers[p.id] === ans)
+      .sort((a, b) => (q.times[a.id] ?? 1e12) - (q.times[b.id] ?? 1e12))
+      .slice(0, 3).forEach((p) => fast.add(p.id));
+  }
   let ok = 0;
   for (const p of room.players) {
     const choice = q.answers[p.id];
-    const correct = choice === ans;
+    const answered = choice !== undefined;
+    const correct = survey ? null : choice === ans;
     let move = 0;
-    if (correct) {
+    if (survey) {
+      if (answered) move = 1; // アンケートは こたえた 人 みんな +1
+    } else if (correct) {
       ok++;
       p.correct++;
-      if (!p.goalRound) {
-        move = p.chance ? 2 : 1;
-        moveBy(room, p, move);
-      }
+      move = p.chance ? 2 : 1;
+      if (q.twist === 'bonus') move *= 2;
+      if (fast.has(p.id)) move += 1;
     }
-    q.results[p.id] = { choice: choice ?? null, correct, move };
+    const before = p.pos;
+    if (move && !p.goalRound) moveBy(room, p, move);
+    else move = 0;
+    q.results[p.id] = { choice: answered ? choice : null, correct, move: p.pos - before || move, fast: fast.has(p.id) };
   }
   room.phase = 'reveal';
-  addLog(room, `✅ 答え合わせ：せいかい ${ok}/${room.players.length}人`);
+  addLog(room, survey ? `📊 アンケート：こたえた ${Object.keys(q.answers).length}人が +1` : `✅ 答え合わせ：せいかい ${ok}/${room.players.length}人`);
 }
 
 function endGame(room) {
@@ -242,7 +290,7 @@ function hostAct(room, type, action, online) {
     case 'restart':
       if (room.phase !== 'ended') throw new GameError('いまは できません');
       for (const p of room.players) freshStats(p);
-      Object.assign(room, { phase: 'lobby', round: 0, quiz: null });
+      Object.assign(room, { phase: 'lobby', round: 0, quiz: null, plan: null, surveyDone: false });
       return addLog(room, 'もう いちど！');
     case 'kick': {
       const p = getPlayer(room, action.playerId);
@@ -266,8 +314,10 @@ function playerAct(room, me, type, action) {
       if (room.phase !== 'quiz') throw new GameError('いまは こたえられません');
       if (room.quiz.answers[me.id] !== undefined) throw new GameError('もう こたえを {確定|かくてい}しました');
       const choice = Number(action.choice);
-      if (!Number.isInteger(choice) || choice < 0 || choice >= QUIZZES[room.quiz.idx].choices.length) throw new GameError('こたえを えらんでください');
+      if (!Number.isInteger(choice) || choice < 0 || choice >= srcOf(room.quiz).choices.length) throw new GameError('こたえを えらんでください');
       room.quiz.answers[me.id] = choice;
+      room.quiz.times = room.quiz.times || {};
+      room.quiz.times[me.id] = Date.now() - (room.quiz.startedAt || Date.now());
       return;
     }
     default:
@@ -282,11 +332,16 @@ function squareView(key) {
   return { key, type: s.type, icon: s.icon, label: s.label, text: s.text, sub: s.sub || '' };
 }
 
-function quizView(room, viewer) {
+function formatView(format, twist) {
+  return { format, twist, formatInfo: FORMATS[format], twistInfo: TWISTS[twist] || null };
+}
+
+function quizView(room) {
   const q = room.quiz;
   if (!q) return null;
-  const src = QUIZZES[q.idx];
+  const src = srcOf(q);
   const v = {
+    ...formatView(q.format || 'choice', q.twist || 'none'),
     icon: src.icon,
     cat: CATEGORIES[src.cat] || '',
     q: src.q,
@@ -298,7 +353,7 @@ function quizView(room, viewer) {
     const counts = v.choices.map(() => 0);
     for (const r of Object.values(q.results)) if (r.choice !== null) counts[r.choice]++;
     Object.assign(v, {
-      answer: quizAnswer(q), explain: src.explain, why: src.why, counts,
+      answer: quizAnswer(q), explain: src.explain || '', why: src.why || '', talk: src.talk || '', counts,
       correctCount: Object.values(q.results).filter((r) => r.correct).length,
     });
   }
@@ -314,7 +369,7 @@ function playerSummary(room, p, online, viewerIsHost) {
   };
   if (room.quiz && room.quiz.results && room.quiz.results[p.id]) {
     const r = room.quiz.results[p.id];
-    v.result = viewerIsHost ? { correct: r.correct, move: r.move, answered: r.choice !== null } : undefined;
+    v.result = viewerIsHost ? { correct: r.correct, move: r.move, answered: r.choice !== null, fast: !!r.fast } : undefined;
   }
   return v;
 }
@@ -332,7 +387,8 @@ function viewFor(room, token, online = new Set()) {
     goal: GOAL,
     board: BOARD.map(squareView),
     players: room.players.map((p) => playerSummary(room, p, online, host)),
-    quiz: quizView(room, me),
+    quiz: quizView(room),
+    plan: room.plan ? formatView(room.plan.format, room.plan.twist) : null,
     ranking: room.phase === 'ended' ? ranking(room).map((p) => p.id) : null,
   };
   if (host) view.log = room.log.slice(-25);
@@ -341,7 +397,7 @@ function viewFor(room, token, online = new Set()) {
     view.me = {
       id: me.id,
       myAnswer: room.quiz ? room.quiz.answers[me.id] ?? null : null,
-      result: r ? { correct: r.correct, move: r.move } : null,
+      result: r ? { correct: r.correct, move: r.move, fast: !!r.fast, answered: r.choice !== null } : null,
     };
   }
   return view;
@@ -349,5 +405,5 @@ function viewFor(room, token, online = new Set()) {
 
 module.exports = {
   GameError, createRoom, addPlayer, act, viewFor, playerByToken, isHost, cleanSettings,
-  AVATARS, MAX_PLAYERS, BOARD, SQUARES, QUIZZES,
+  AVATARS, MAX_PLAYERS, BOARD, SQUARES, QUIZZES, POOLS,
 };

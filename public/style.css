@@ -415,3 +415,49 @@ body.player main { max-width: 640px; }
 .kick { border: none; background: none; color: #b9b6c4; font-size: 16px; padding: 4px 6px; border-radius: 8px; }
 .kick:hover { background: #ffecec; color: var(--red); }
 .small-actions { display: flex; flex-direction: column; gap: 10px; align-items: center; }
+
+/* ===== ラウンドの しゅるい ===== */
+.next-label { margin: 4px 0; font-weight: 700; color: var(--muted, #666); text-align: center; }
+.round-badge { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin: 6px 0 12px; }
+.round-badge .rb-main, .round-badge .rb-twist {
+  display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-radius: 16px;
+  background: #eef6ff; border: 2px solid #8ec5ff; text-align: left;
+}
+.round-badge .rb-ic { font-size: 28px; line-height: 1; }
+.round-badge b { display: block; font-size: 17px; }
+.round-badge small { display: block; font-size: 13px; color: #555; }
+.round-badge.fmt-ox .rb-main { background: #fff4e6; border-color: #ffb86b; }
+.round-badge.fmt-dame .rb-main { background: #ffeef0; border-color: #ff8a9a; }
+.round-badge.fmt-survey .rb-main { background: #eefbf0; border-color: #7fd497; }
+.round-badge .rb-twist { background: #fffbe0; border-color: #f2c200; animation: rbPulse 1.6s ease-in-out infinite; }
+.round-badge.big .rb-ic { font-size: 40px; }
+.round-badge.big b { font-size: 24px; }
+.round-badge.big small { font-size: 15px; }
+@keyframes rbPulse { 50% { transform: scale(1.04); } }
+@media (prefers-reduced-motion: reduce) { .round-badge .rb-twist { animation: none; } }
+
+.choices.ox { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.choices.ox .choice { justify-content: center; text-align: center; font-size: 20px; font-weight: 800; min-height: 72px; flex-wrap: wrap; }
+.quiz-stage .choices.ox .choice { font-size: 26px; }
+.fmt-dame .q { color: #c2185b; }
+.result-big small.extra { display: block; font-size: 15px; color: #8a6d00; }
+@media (max-width: 560px) {
+  .choice .bar { width: 14%; }
+  .choice .cnt { width: auto; min-width: 34px; font-size: 15px; }
+  .choice .you { writing-mode: horizontal-tb; white-space: nowrap; font-size: 11px; padding: 0 6px; }
+  .choice .grow { min-width: 0; }
+}
+
+/* ===== なにもない マス ===== */
+.sq.blank { background: #fbfbf7; border-color: #e4e4da; border-style: dashed; }
+.sq.blank .ic { opacity: .55; }
+.landing.blank { background: #fbfbf7; }
+
+/* ===== English ===== */
+.en { display: block; font-size: .78em; line-height: 1.3; color: #4f6a8f; font-weight: 600; margin-top: 2px; letter-spacing: 0; }
+.btn .en, .choice .en, .tag .en, .pill .en { color: inherit; opacity: .8; }
+.round-badge small .en, .muted .en { font-size: .95em; }
+.en-i { font-style: normal; color: #4f6a8f; }
+body.no-en .en, body.no-en .en-i { display: none; }
+.btn { flex-wrap: wrap; }
+.btn .en { flex-basis: 100%; text-align: center; font-size: .62em; margin-top: 0; }

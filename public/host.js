@@ -3,7 +3,7 @@
    ホスト（進行役）の 管理画面 — PC・プロジェクター用
    ============================================================= */
 (() => {
-  const { esc, furi, furiAll, store, sfx, api, toast, connect, boardHtml, landingHtml, confetti, MARKS, medal } = SG;
+  const { roundBadge, esc, furi, furiAll, store, sfx, api, toast, connect, boardHtml, landingHtml, confetti, MARKS, medal } = SG;
   SG.setupTopbar();
   const app = document.getElementById('app');
   const joinInfo = document.getElementById('joinInfo');
@@ -42,6 +42,7 @@
           <li>へやを つくって、{参加者|さんかしゃ}に URL（または へやコード）を つたえる</li>
           <li>みんな そろったら「スタート」</li>
           <li>🎲 サイコロタイム：みんなが スマホで サイコロを ふる → 「クイズへ」</li>
+          <li>🔀 ラウンドごとに クイズの しゅるいが かわります（3{択|たく}・○×・ダメなのは どれ？・アンケート、ときどき ⚡スピード / ⭐ボーナス）</li>
           <li>❓ クイズ：みんなが こたえる → 「{答|こた}え{合|あ}わせ」→ せいかいの {人|ひと}は {自動|じどう}で すすむ</li>
           <li>💡 {解説|かいせつ}を みんなで {読|よ}んで、「あなたの {国|くに}では？」と {話|はな}す → 「{次|つぎ}の ラウンド」</li>
           <li>だれかが ゴールしたら、その ラウンドで おわり（{約|やく}4〜6ラウンド）</li>
@@ -111,16 +112,16 @@
   function lobbyStage() {
     const s = state.settings;
     return `<section class="panel stage join-stage">
-        <h2>📱 スマホで さんか しよう！</h2>
+        <h2>📱 スマホで さんか しよう！[[Join with your phone!]]</h2>
         <div class="join-steps">
-          <div><div class="muted">① この URLを ひらく</div><div class="join-url">${esc(joinUrl())}</div></div>
-          <div><div class="muted">② へやコード</div><div class="code-big">${esc(state.code)}</div></div>
+          <div><div class="muted">① この URLを ひらく[[Open this URL]]</div><div class="join-url">${esc(joinUrl())}</div></div>
+          <div><div class="muted">② へやコード[[Room code]]</div><div class="code-big">${esc(state.code)}</div></div>
         </div>
-        <p class="muted">なまえと アイコンを えらんで「さんかする」を おしてね</p>
+        <p class="muted">なまえと アイコンを えらんで「さんかする」を おしてね[[Enter your name, pick an icon, and tap "Join"]]</p>
         <div class="row" style="justify-content:center"><button class="btn ghost small" id="copyBtn" type="button">📋 URLを コピー</button></div>
       </section>
       <section class="panel">
-        <h3>👥 さんか しました（${state.players.length}{人|にん}）</h3>
+        <h3>👥 さんか しました（${state.players.length}{人|にん}）[[Players]]</h3>
         <div class="avatar-row big">${state.players.map((p) => `<span class="${p.online ? '' : 'off'}">${esc(p.avatar)}<small>${esc(p.name)}</small></span>`).join('') || '<p class="muted">まだ だれも いません…</p>'}</div>
       </section>
       <section class="panel">
@@ -132,7 +133,7 @@
         <p class="muted" style="margin:6px 0 0">どちらも、クイズマスに とまった {人|ひと}は せいかいで 2マス すすみます。</p>
       </section>
       <section class="panel center">
-        <button class="btn huge green" data-act="start" type="button" ${state.players.length ? '' : 'disabled'}>▶ ゲーム スタート！</button>
+        <button class="btn huge green" data-act="start" type="button" ${state.players.length ? '' : 'disabled'}>▶ ゲーム スタート！[[Start the game]]</button>
         <p class="muted">みんな そろったら おしてね。とちゅう さんかも できます</p>
       </section>`;
   }
@@ -147,14 +148,15 @@
     const cards = ps.filter((p) => p.last).sort((a, b) => b.last.id - a.last.id).map((p) => `
       <div class="roll-row"><span class="av">${esc(p.avatar)}</span><b class="nm">${esc(p.name)}</b>${landingHtml(state, p.last, { compact: true })}</div>`).join('');
     return `<section class="panel stage">
-        <div class="stage-head"><span class="pill">ラウンド ${state.round}</span><h2>🎲 サイコロタイム</h2></div>
-        <p class="lead">スマホで「サイコロを ふる」を おしてね！</p>
+        <div class="stage-head"><span class="pill">ラウンド ${state.round}</span><h2>🎲 サイコロタイム[[Dice time]]</h2></div>
+        <p class="lead">スマホで「サイコロを ふる」を おしてね！[[Tap "Roll" on your phone!]]</p>
+        ${state.plan ? `<p class="next-label">このラウンドの クイズは…[[This round's quiz]]</p>${roundBadge(state.plan, { big: true })}` : ''}
         ${progress(rolled, ps.length, 'ふった')}
         ${notYet.length ? `<p class="muted">まだ：${notYet.map((p) => `${esc(p.avatar)}${esc(p.name)}${p.online ? '' : '📴'}`).join('、')}</p>` : ''}
-        ${talkers.length ? `<div class="talk-box">${talkers.map((p) => `<div>💬 <b>${esc(p.avatar)} ${esc(p.name)}さん</b>に {聞|き}いてみよう：${furi(state.board[p.last.landed].text)}</div>`).join('')}</div>` : ''}
+        ${talkers.length ? `<div class="talk-box">${talkers.map((p) => `<div>💬 <b>${esc(p.avatar)} ${esc(p.name)}さん</b>に {聞|き}いてみよう（Ask!）：${furi(state.board[p.last.landed].text)}</div>`).join('')}</div>` : ''}
         <div class="roll-list">${cards || '<p class="muted center">だれかが ふると ここに でます</p>'}</div>
         <div class="row stage-actions">
-          <button class="btn huge blue" data-act="toQuiz" type="button">❓ クイズへ ▶</button>
+          <button class="btn huge blue" data-act="toQuiz" type="button">❓ クイズへ ▶[[To the quiz]]</button>
           ${offline.length ? '<button class="btn ghost small" data-act="autoRollOffline" type="button">📴 オフラインの 人を じどうで ふる</button>' : ''}
         </div>
         ${notYet.length ? '<p class="muted">まだ ふっていない 人は、「クイズへ」を おすと じどうで ふります。</p>' : ''}
@@ -168,16 +170,18 @@
     const waiting = ps.filter((p) => !p.answered);
     const onlineWaiting = waiting.filter((p) => p.online);
     const ready = onlineWaiting.length === 0;
-    return `<section class="panel stage quiz-stage">
-        <div class="stage-head"><span class="pill">ラウンド ${state.round}</span><span class="tag quiz">❓ クイズ</span><span class="muted">${furi(q.cat)}</span></div>
+    const ox = q.format === 'ox';
+    return `<section class="panel stage quiz-stage fmt-${q.format}">
+        <div class="stage-head"><span class="pill">ラウンド ${state.round}</span><span class="muted">${furi(q.cat)}</span></div>
+        ${roundBadge(q, { big: true })}
         <div class="q-row"><span class="big-ic">${esc(q.icon)}</span><div class="q">${furi(q.q)}</div></div>
-        <div class="choices">${q.choices.map((ch, i) => `<div class="choice"><span class="mk">${MARKS[i]}</span><span>${furi(ch)}</span></div>`).join('')}</div>
+        <div class="choices ${ox ? 'ox' : ''}">${q.choices.map((ch, i) => `<div class="choice">${ox ? '' : `<span class="mk">${MARKS[i]}</span>`}<span>${furi(ch)}</span></div>`).join('')}</div>
         ${progress(q.answeredCount, ps.length, 'こたえた')}
-        ${waiting.length ? `<p class="muted">まだ：${waiting.map((p) => `${esc(p.avatar)}${esc(p.name)}${p.online ? '' : '📴'}`).join('、')}</p>` : '<p class="ok-msg">✅ みんな こたえました！</p>'}
+        ${waiting.length ? `<p class="muted">まだ：${waiting.map((p) => `${esc(p.avatar)}${esc(p.name)}${p.online ? '' : '📴'}`).join('、')}</p>` : '<p class="ok-msg">✅ みんな こたえました！[[Everyone has answered!]]</p>'}
         <div class="row stage-actions">
-          <button class="btn huge ${ready ? 'green' : 'ghost'}" data-act="reveal" type="button">🔍 {答|こた}え{合|あ}わせ</button>
+          <button class="btn huge ${ready ? 'green' : 'ghost'}" data-act="reveal" type="button">🔍 {答|こた}え{合|あ}わせ[[Show the answer]]</button>
         </div>
-        <p class="muted">こたえの {中身|なかみ}は、{答|こた}え{合|あ}わせまで だれにも（この {画面|がめん}にも）{見|み}えません。</p>
+        <p class="muted">こたえの {中身|なかみ}は、{答|こた}え{合|あ}わせまで だれにも（この {画面|がめん}にも）{見|み}えません。[[Nobody (not even this screen) can see the answers until they are revealed.]]</p>
       </section>`;
   }
 
@@ -185,23 +189,31 @@
   function revealStage() {
     const q = state.quiz;
     const ps = state.players;
+    const survey = q.format === 'survey';
+    const ox = q.format === 'ox';
     const max = Math.max(1, ...q.counts);
-    const movers = ps.filter((p) => p.result && p.result.correct);
+    const movers = ps.filter((p) => p.result && p.result.move > 0);
     const goal = ps.some((p) => p.goalRound);
-    return `<section class="panel stage quiz-stage">
-        <div class="stage-head"><span class="pill">ラウンド ${state.round}</span><span class="tag quiz">🔍 {答|こた}え{合|あ}わせ</span>
-          <span class="score">せいかい <b>${q.correctCount}</b> / ${ps.length}{人|にん}</span></div>
-        <div class="q-row"><span class="big-ic">${esc(q.icon)}</span><div class="q">${furi(q.q)}</div></div>
-        <div class="choices">${q.choices.map((ch, i) => `
-          <div class="choice ${i === q.answer ? 'right' : 'wrong'}"><span class="mk">${MARKS[i]}</span><span class="grow">${furi(ch)}</span>
+    const mark = q.format === 'dame' ? '🙅' : '⭕';
+    const choices = q.choices.map((ch, i) => `
+          <div class="choice ${survey ? '' : i === q.answer ? 'right' : 'wrong'}">${ox ? '' : `<span class="mk">${MARKS[i]}</span>`}<span class="grow">${furi(ch)}</span>
             <span class="bar"><i style="width:${(q.counts[i] / max) * 100}%"></i></span><b class="cnt">${q.counts[i]}{人|にん}</b>
-            <span class="res">${i === q.answer ? '⭕' : ''}</span></div>`).join('')}</div>
-        <div class="explain">💡 <b>こたえ</b>：${furi(q.explain)}</div>
-        <div class="why">🤔 <b>どうして？</b>：${furi(q.why)}</div>
-        <div class="talk-box">💬 あなたの {国|くに}では どうですか？ {日本|にほん}と {同|おな}じ？ ちがう？</div>
-        <div class="movers">${movers.length ? movers.map((p) => `<span class="mv">${esc(p.avatar)} ${esc(p.name)} ${p.result.move ? `<b>+${p.result.move}</b>` : '🏆'}</span>`).join('') : '<span class="muted">こんかいは せいかいした {人|ひと}が いませんでした</span>'}</div>
+            <span class="res">${!survey && i === q.answer ? mark : ''}</span></div>`).join('');
+    const body = survey
+      ? `<div class="talk-box">💬 ${furi(q.talk)}</div>`
+      : `<div class="explain">💡 <b>こたえ · Answer</b>：${furi(q.explain)}</div>
+        <div class="why">🤔 <b>どうして？ · Why?</b>：${furi(q.why)}</div>
+        <div class="talk-box">💬 あなたの {国|くに}では どうですか？ {日本|にほん}と {同|おな}じ？ ちがう？[[How about in your country? Same as Japan, or different?]]</div>`;
+    return `<section class="panel stage quiz-stage fmt-${q.format}">
+        <div class="stage-head"><span class="pill">ラウンド ${state.round}</span><span class="tag quiz">🔍 ${survey ? 'みんなの こたえ' : '{答|こた}え{合|あ}わせ'}</span>
+          <span class="score">${survey ? `こたえた <b>${q.counts.reduce((a, b) => a + b, 0)}</b>` : `せいかい <b>${q.correctCount}</b>`} / ${ps.length}{人|にん}</span></div>
+        ${roundBadge(q)}
+        <div class="q-row"><span class="big-ic">${esc(q.icon)}</span><div class="q">${furi(q.q)}</div></div>
+        <div class="choices ${ox ? 'ox' : ''}">${choices}</div>
+        ${body}
+        <div class="movers">${movers.length ? movers.map((p) => `<span class="mv">${esc(p.avatar)} ${esc(p.name)} <b>+${p.result.move}</b>${p.result.fast ? ' ⚡' : ''}</span>`).join('') : `<span class="muted">${survey ? 'こたえた {人|ひと}が いませんでした' : 'こんかいは せいかいした {人|ひと}が いませんでした'}</span>`}</div>
         <div class="row stage-actions">
-          <button class="btn huge ${goal ? '' : 'blue'}" data-act="next" type="button">${goal ? '🏆 けっか はっぴょうへ' : `▶ ラウンド ${state.round + 1} へ`}</button>
+          <button class="btn huge ${goal ? '' : 'blue'}" data-act="next" type="button">${goal ? '🏆 けっか はっぴょうへ[[Results]]' : `▶ ラウンド ${state.round + 1} へ[[Next round]]`}</button>
         </div>
       </section>`;
   }
@@ -211,12 +223,12 @@
     const order = state.ranking.map((id) => state.players.find((p) => p.id === id)).filter(Boolean);
     const totalCorrect = order.reduce((a, p) => a + p.correct, 0);
     return `<section class="panel stage center">
-        <div style="font-size:64px">🎊🏆🎊</div><h1>けっか はっぴょう！</h1>
+        <div style="font-size:64px">🎊🏆🎊</div><h1>けっか はっぴょう！[[Results!]]</h1>
         <p>${state.round}ラウンド ・ みんなの せいかい {合計|ごうけい} <b>${totalCorrect}</b>{問|もん}</p>
         <ol class="podium">${order.map((p, i) => `<li><span class="rk">${medal(i)}</span><span class="av">${esc(p.avatar)}</span>
           <div><div class="nm">${esc(p.name)}</div><div class="muted">${p.goalRound ? 'ゴール！' : `${p.pos}マス`}</div></div>
           <div class="stats">⭕ ${p.correct}{問|もん}</div></li>`).join('')}</ol>
-        <div class="talk-box" style="text-align:left">🌱 ふりかえり：あたらしく {知|し}った ルールは？ {自分|じぶん}の {国|くに}と ちがった ルールは？</div>
+        <div class="talk-box" style="text-align:left">🌱 ふりかえり：あたらしく {知|し}った ルールは？ {自分|じぶん}の {国|くに}と ちがった ルールは？[[Look back: What new rule did you learn? Which rule is different from your country?]]</div>
         <div class="row stage-actions"><button class="btn green" data-act="restart" type="button">🔁 おなじ メンバーで もう いちど</button></div>
       </section>`;
   }
@@ -233,7 +245,11 @@
       let st = '';
       if (ph === 'dice') st = p.goalRound ? '🏆' : p.last && p.last.rest ? '💤 やすみ' : p.rolled ? `🎲 ${p.last ? p.last.value : ''}${p.last && p.last.auto ? '（じどう）' : ''}` : '<span class="wait">⏳ まだ</span>';
       else if (ph === 'quiz') st = p.answered ? '✅ こたえた' : '<span class="wait">⏳ まだ</span>';
-      else if (ph === 'reveal' && p.result) st = p.result.correct ? `⭕ ${p.result.move ? '+' + p.result.move : ''}` : p.result.answered ? '❌' : '— {未回答|みかいとう}';
+      else if (ph === 'reveal' && p.result) {
+        const mv = p.result.move ? ' +' + p.result.move : '';
+        if (p.result.correct === null) st = p.result.answered ? `📊${mv}` : '— {未回答|みかいとう}';
+        else st = p.result.correct ? `⭕${mv}${p.result.fast ? ' ⚡' : ''}` : p.result.answered ? '❌' : '— {未回答|みかいとう}';
+      }
       return `<tr class="${p.online ? '' : 'off'}">
         <td><span class="dot ${p.online ? 'on' : ''}" title="${p.online ? 'オンライン' : 'オフライン'}"></span></td>
         <td class="av">${esc(p.avatar)}</td>
